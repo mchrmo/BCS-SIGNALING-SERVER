@@ -21,6 +21,9 @@ const SAMPLE_RATE = 16000;
 const FRAME_S = 0.02;
 const MAX_CHUNK_S = 10 * 60;           // Groq: subor do 25 MB, 10 min FLAC je ~10 MB
 const MIN_SLOV = 8;                    // menej slov = nebolo co zhrnut
+// Diery po stratenych paketoch vyplni tichom, aby cas vo vzorkach sedel s casom
+// v subore. Bez toho by sa useky reci strihali posunute.
+const ZAROVNAJ = `aresample=${SAMPLE_RATE}:async=1:first_pts=0`;
 
 const sleep = (ms) => new Promise(r => setTimeout(r, ms));
 
@@ -43,7 +46,7 @@ async function frameLevels(file) {
   const levels = [];
   const frameBytes = SAMPLE_RATE * FRAME_S * 2;
   let rest = Buffer.alloc(0);
-  await run(["-i", file, "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "pipe:1"], {
+  await run(["-i", file, "-af", ZAROVNAJ, "-ac", "1", "-ar", String(SAMPLE_RATE), "-f", "s16le", "pipe:1"], {
     onStdout: (chunk) => {
       let buf = rest.length ? Buffer.concat([rest, chunk]) : chunk;
       let off = 0;
@@ -123,7 +126,7 @@ function toOriginalTime(chunk, t) {
 
 async function cutSpeech(file, chunk, out) {
   const expr = chunk.parts.map(p => `between(t,${p.a.toFixed(2)},${p.b.toFixed(2)})`).join("+");
-  await run(["-y", "-i", file, "-af", `aselect='${expr}',asetpts=N/SR/TB`,
+  await run(["-y", "-i", file, "-af", `${ZAROVNAJ},aselect='${expr}',asetpts=N/SR/TB`,
     "-ac", "1", "-ar", String(SAMPLE_RATE), "-c:a", "flac", out]);
 }
 

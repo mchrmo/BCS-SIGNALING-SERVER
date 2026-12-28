@@ -113,7 +113,12 @@ export function nahravajHovor(callId, { signalingUrl, secret, iceServers, baseDi
             conn.packets++;
             if (!conn.firstRtpAt) conn.firstRtpAt = Date.now();
           });
-          conn.recorder = new MediaRecorder({ path: conn.file, numOfTracks: 1 });
+          // Kazda stopa je len zvuk jedneho cloveka, nie je co s cim synchronizovat.
+          // Lip-sync vo werift pri tom zahadzoval pakety (diery az 0,5 s) a NTP
+          // posuval casy, preto sa v prepise odrezavali konce slov.
+          conn.recorder = new MediaRecorder({
+            path: conn.file, numOfTracks: 1, disableLipSync: true, disableNtp: true
+          });
           conn.recorder.onError.subscribe((e) => logErr("AI-NAHRAVKA-CHYBA", { call: callId, chyba: e.message }));
           await conn.recorder.addTrack(track);
         } catch (e) {
