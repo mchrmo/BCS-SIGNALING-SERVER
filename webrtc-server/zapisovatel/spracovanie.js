@@ -21,6 +21,7 @@ const SAMPLE_RATE = 16000;
 const FRAME_S = 0.02;
 const MAX_CHUNK_S = 10 * 60;           // Groq: subor do 25 MB, 10 min FLAC je ~10 MB
 const MIN_SLOV = 8;                    // menej slov = nebolo co zhrnut
+const FIRMA = process.env.AI_NAZOV_FIRMY || "Babylo";
 // Diery po stratenych paketoch vyplni tichom, aby cas vo vzorkach sedel s casom
 // v subore. Bez toho by sa useky reci strihali posunute.
 const ZAROVNAJ = `aresample=${SAMPLE_RATE}:async=1:first_pts=0`;
@@ -116,12 +117,57 @@ function chunkSegments(segments) {
   return chunks;
 }
 
-function toOriginalTime(chunk, t) {
+/** Usek reci, do ktoreho patri cas t v zlepenej nahravke. */
+function partAt(chunk, t) {
   let part = chunk.parts[0];
   for (const p of chunk.parts) {
     if (p.cStart <= t) part = p; else break;
   }
-  return part.a + Math.min(t - part.cStart, part.b - part.a);
+  return part;
+}
+
+/**
+ * Prepis jednej casti -> repliky { t, text }. Useky reci su pri prepise zlepene
+ * bez ticha, takze Whisper spoji do jednej vety aj to, co clovek povedal s minutou
+ * odstupu. Preto sa text rozdeli podla casov slov spat na povodne useky.
+ */
+export function naRepliky(chunk, { segments = [], words = [] }) {
+  const dobre = segments.filter(s => !isHallucination(s.text));
+  if (!words.length) {
+    return dobre.map(s => {
+      const p = partAt(chunk, s.start);
+      return { t: p.a + Math.min(s.start - p.cStart, p.b - p.a), text: s.text.trim() };
+    });
+  }
+  // Slova z API su bez interpunkcie, tu maju len vety -> vezmeme ju z nich.
+  const tokeny = dobre.flatMap(s => s.text.trim().split(/\s+/).filter(Boolean));
+  const zle = segments.filter(s => isHallucination(s.text));
+  const repliky = [];
+  let ti = 0, usek = null;
+  for (const w of words) {
+    const stred = (w.start + w.end) / 2;
+    if (zle.some(s => stred >= s.start && stred <= s.end)) continue;
+    let text = w.word.trim();
+    for (let k = ti; k < Math.min(ti + 4, tokeny.length); k++) {
+      if (normalize(tokeny[k]) === normalize(text)) { text = tokeny[k]; ti = k + 1; break; }
+    }
+    if (!text) continue;
+    const p = partAt(chunk, stred);
+    if (p !== usek) { repliky.push({ t: p.a, text }); usek = p; }
+    else repliky[repliky.length - 1].text += ` ${text}`;
+  }
+  return repliky.filter(x => !isHallucination(x.text));
+}
+
+/** Dialog podla casu; susedne repliky toho isteho cloveka su jeden riadok. */
+export function zlozDialog(lines) {
+  const out = [];
+  for (const l of [...lines].sort((x, y) => x.t - y.t)) {
+    const last = out[out.length - 1];
+    if (last && last.name === l.name) last.text += ` ${l.text}`;
+    else out.push({ ...l });
+  }
+  return out;
 }
 
 async function cutSpeech(file, chunk, out) {
@@ -150,13 +196,16 @@ async function transcribe(file) {
     form.append("model", "whisper-large-v3");
     form.append("language", "sk");
     form.append("response_format", "verbose_json");
+    form.append("timestamp_granularities[]", "segment");
+    form.append("timestamp_granularities[]", "word");
+    // Bez "prompt": s napovedou (nazov firmy, mena) Whisper vynechal poslednu vetu.
     form.append("temperature", "0");
     const res = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", {
       method: "POST",
       headers: { Authorization: `Bearer ${process.env.GROQ_API_KEY}` },
       body: form
     });
-    if (res.ok) return (await res.json()).segments || [];
+    if (res.ok) return await res.json();
     const wait = Number(res.headers.get("retry-after")) || 20;
     if ((res.status === 429 || res.status >= 500) && attempt < 4) {
       logWarn("AI-GROQ-CAKAM", { status: res.status, o: `${wait}s`, pokus: attempt });
@@ -179,13 +228,8 @@ async function transcribeTrack(track, workDir, idx) {
     const out = path.join(workDir, `rec-${idx}-${i}.flac`);
     await cutSpeech(track.file, chunks[i], out);
     if (DRY_RUN) continue;
-    for (const seg of await transcribe(out)) {
-      if (isHallucination(seg.text)) continue;
-      lines.push({
-        t: track.offsetS + toOriginalTime(chunks[i], seg.start),
-        name: track.name,
-        text: seg.text.trim()
-      });
+    for (const rep of naRepliky(chunks[i], await transcribe(out))) {
+      lines.push({ t: track.offsetS + rep.t, name: track.name, text: rep.text });
     }
   }
   return { lines, speechS };
@@ -193,8 +237,8 @@ async function transcribeTrack(track, workDir, idx) {
 
 // ---------------------------------------------------------------- 4. zhrnutie
 
-const SYSTEM = `Si zapisovateľ telefonických hovorov medzi finančným poradcom a jeho klientmi.
-Dostaneš automatický prepis hovoru v slovenčine. Každý riadok má čas a meno toho, kto hovorí. Prepis robil stroj, takže môže obsahovať chybne rozpoznané slová, mená alebo čísla a výnimočne aj krátku vetu, ktorá v hovore nezaznela.
+const SYSTEM = `Si zapisovateľ telefonických hovorov poradenskej firmy ${FIRMA} s jej klientmi.
+Dostaneš automatický prepis hovoru v slovenčine. Každý riadok má čas a meno toho, kto hovorí. Prepis robil stroj a názov firmy často skomolí (napr. „Babilo“), ty píš vždy „${FIRMA}“ a nepovažuj to za nejasnosť. Prepis môže obsahovať chybne rozpoznané slová, mená alebo čísla a výnimočne aj krátku vetu, ktorá v hovore nezaznela.
 
 Napíš krátke zhrnutie hovoru v slovenčine, ktoré sa uloží do denníka hovorov. Použi presne tento tvar a nič pred ani za ním:
 
@@ -204,7 +248,8 @@ Dohodnuté kroky:
 - <kto – čo – dokedy; ak nič nedohodli, napíš „žiadne“>
 Dôležité údaje: <sumy, dátumy, produkty, termíny, ktoré zazneli; inak „žiadne“>
 
-Píš len to, čo z prepisu naozaj vyplýva, nič si nedomýšľaj. Keď je niečo v prepise nejasné alebo zjavne zle rozpoznané, napíš to s poznámkou „(nejasné)“.`;
+Píš len to, čo z prepisu naozaj vyplýva, nič si nedomýšľaj. Keď je dôležitý údaj (kto, čo, dokedy, suma) v prepise nejasný alebo zjavne zle rozpoznaný, pridaj k nemu poznámku „(nejasné)“.
+Zhrnutie číta poradca aj jeho kolegovia: o samotnom prepise, jeho chybách a poradí viet nepíš nič a nevymenúvaj, čo v hovore nezaznelo.`;
 
 const fmt = (s) => `${String(Math.floor(s / 60)).padStart(2, "0")}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
 
@@ -278,7 +323,6 @@ export async function spracujHovor(v) {
       }
     }
     if (failed && failed === v.tracks.length) throw lastError;
-    lines.sort((x, y) => x.t - y.t);
     const words = lines.reduce((n, l) => n + l.text.split(/\s+/).length, 0);
     logInfo("AI-PREPIS", { call: callId, stopy: v.tracks.length, rec: `${Math.round(speechS)}s`, riadky: lines.length, slova: words });
 
@@ -291,7 +335,7 @@ export async function spracujHovor(v) {
       return;
     }
 
-    const transcript = lines.map(l => `[${fmt(l.t)}] ${l.name}: ${l.text}`).join("\n");
+    const transcript = zlozDialog(lines).map(l => `[${fmt(l.t)}] ${l.name}: ${l.text}`).join("\n");
     const participants = [...new Set(v.tracks.map(t => t.name))];
     const zhrnutie = await summarize(callId, transcript, participants);
     await ulozStav(callId, "Hotové", zhrnutie);
