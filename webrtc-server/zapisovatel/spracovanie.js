@@ -43,7 +43,7 @@ function run(args, { onStdout } = {}) {
 // ---------------------------------------------------------------- 1. useky reci
 
 /** Energia kazdeho 20 ms ramca v dBFS (dekodovane na 16 kHz mono). */
-async function frameLevels(file) {
+export async function frameLevels(file) {
   const levels = [];
   const frameBytes = SAMPLE_RATE * FRAME_S * 2;
   let rest = Buffer.alloc(0);
@@ -184,12 +184,12 @@ const HALUCINACIE = new Set([
   "titulky vytvoril", "titulky", "pokračovanie nabudúce", "odoberajte náš kanál"
 ]);
 const normalize = (t) => t.toLowerCase().replace(/[.,!?…"„“]/g, "").replace(/\s+/g, " ").trim();
-const isHallucination = (t) => {
+export const isHallucination = (t) => {
   const n = normalize(t);
   return !n || HALUCINACIE.has(n) || n.startsWith("titulky ");
 };
 
-async function transcribe(file) {
+export async function transcribe(file) {
   for (let attempt = 1; attempt <= 4; attempt++) {
     const form = new FormData();
     form.append("file", new Blob([fs.readFileSync(file)]), path.basename(file));

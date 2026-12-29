@@ -7,7 +7,7 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "test": "node test-calls.mjs && node test-v33-client.mjs && node test-legacy-client.mjs && node test-zapisovatel.mjs && node test-prepis.mjs"
+    "test": "node test-calls.mjs && node test-v33-client.mjs && node test-legacy-client.mjs && node test-zapisovatel.mjs && node test-prepis.mjs && node test-diktat.mjs"
   },
   "dependencies": {
     "@anthropic-ai/sdk": "^0.135.0",

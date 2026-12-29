@@ -2,12 +2,14 @@
 // Prijima od servera { type: "start" | "cancel", callId }, nahrava hovory
 // a po skonceni ich spracuva jeden po druhom. Nahravky sa po spracovani
 // VZDY zmazu; upratovac zmaze aj zvysky po pripadnom pade.
+// { type: "diktat", id } = poznamka, ktoru poradca nadiktoval po hovore (diktat.js).
 
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { nahravajHovor } from "./bot.js";
 import { spracujHovor, ulozStav } from "./spracovanie.js";
+import { cakajuceDiktaty, diktovanieZapnute, spracujDiktat } from "./diktat.js";
 import ffmpegPath from "ffmpeg-static";
 import { logInfo, logOk, logWarn, logErr } from "./log.js";
 
@@ -60,7 +62,7 @@ async function processQueue() {
     const v = queue.shift();
     status();
     try {
-      await spracujHovor(v);
+      await (v.diktat ? spracujDiktat(v) : spracujHovor(v));
     } catch (e) {
       logErr("AI-SPRACOVANIE-ZLYHALO", { call: v.callId, chyba: e.message });
     } finally {
@@ -70,6 +72,23 @@ async function processQueue() {
   }
   busy = false;
   status();
+}
+
+function pridajDiktat(id) {
+  if (queue.some(v => v.callId === id)) return;
+  queue.push({ diktat: true, callId: id, dir: path.join(BASE, id) });
+  processQueue();
+}
+
+/** Dokonci poznamky, ktore prerusil restart alebo vypadok. */
+async function dokonciDiktaty() {
+  try {
+    const cakaju = await cakajuceDiktaty();
+    if (cakaju.length) logInfo("DIKTAT-DOKONCUJEM", { pocet: cakaju.length });
+    cakaju.forEach(pridajDiktat);
+  } catch (e) {
+    logWarn("DIKTAT-CAKAJUCE-ZLYHALO", { chyba: e.message });
+  }
 }
 
 async function start(callId) {
@@ -107,6 +126,7 @@ process.on("uncaughtException", (e) => logErr("AI-NEOSETRENA-VYNIMKA", { chyba: 
 process.on("message", (m) => {
   if (m?.type === "start" && m.callId) start(m.callId);
   if (m?.type === "cancel" && m.callId) active.get(m.callId)?.cancel?.(m.dovod);
+  if (m?.type === "diktat" && m.id) pridajDiktat(m.id);
 });
 // Server skoncil -> skonci aj zapisovatel (inak by ostal visiet ako sirota).
 process.on("disconnect", () => process.exit(0));
@@ -118,5 +138,10 @@ else logErr("AI-FFMPEG", { dovod: "ffmpeg chyba - npm install ho nestiahol", ces
 sweep(0);
 setInterval(() => sweep(MAX_VEK_MS), 30 * 60 * 1000).unref();
 fs.mkdirSync(BASE, { recursive: true });
+if (diktovanieZapnute() && process.env.AI_DRY_RUN !== "1") {
+  // Az po chvili: pri nasadeni este moze dobiehat stara instancia servera.
+  setTimeout(dokonciDiktaty, 2 * 60 * 1000).unref();
+  setInterval(dokonciDiktaty, 30 * 60 * 1000).unref();
+}
 logInfo("AI-PROCES-START", { max_hovorov: MAX_SUBEZNE, nasucho: process.env.AI_DRY_RUN === "1" ? "ano" : undefined });
 status();

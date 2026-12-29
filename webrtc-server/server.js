@@ -10,6 +10,7 @@ import {
   GetObjectCommand
 } from "@aws-sdk/client-s3";
 import { getSignedUrl } from "@aws-sdk/s3-request-presigner";
+import { prijmiDiktat } from "./diktat.js";
 
 // ===========================================================================
 // LOGOVANIE
@@ -625,6 +626,18 @@ const server = createServer((req, res) => {
         res.writeHead(500, { "Content-Type": "application/json" });
         res.end(JSON.stringify({ error: e.toString() }));
       }
+    });
+    return;
+  }
+
+  // Poznamka, ktoru poradca nadiktoval po hovore (len poradca s platnym tokenom z appky).
+  if (req.method === "POST" && req.url.startsWith("/diktat?")) {
+    prijmiDiktat(req).then(({ status, telo, id, log: data }) => {
+      (status === 200 ? logOk : logErr)(status === 200 ? "DIKTAT-ULOZENY" : "DIKTAT-ODMIETNUTY", data);
+      // Ked zapisovatel nebezi, poznamku si najde sam po starte.
+      if (id) zapisovatel.proc?.send({ type: "diktat", id });
+      res.writeHead(status, { "Content-Type": "application/json", ...(status === 200 ? {} : { Connection: "close" }) });
+      res.end(JSON.stringify(telo));
     });
     return;
   }
